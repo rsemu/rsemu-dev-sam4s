@@ -187,6 +187,44 @@ impl spi::SpiSlave for Inverter {
 const SPI: u64 = 0x4000_8000;
 const TWI: u64 = 0x4001_8000;
 
+fn spi_irq(m: &Machine) -> bool {
+    let spi = m.device_index("spi").unwrap();
+    m.nets()
+        .iter()
+        .find(|net| {
+            net.sources()
+                .iter()
+                .any(|p| p.device == spi && p.port == "irq")
+        })
+        .unwrap()
+        .wire()
+        .resolve_net()
+        .is_high()
+}
+
+#[test]
+fn spi_irq_follows_data_ready_across_gating_reset_and_restore() {
+    let mut m = board();
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0xd0081); // Local loopback.
+    put(&m, SPI, 1);
+    put(&m, SPI + 0x14, 1);
+    assert!(!spi_irq(&m));
+    put(&m, SPI + 12, 0x6d);
+    assert!(spi_irq(&m));
+    put(&m, PMC + 0x14, 1 << 21);
+    assert!(!spi_irq(&m));
+    put(&m, PMC + 0x10, 1 << 21);
+    assert!(spi_irq(&m));
+    roundtrip(&mut m, |m| {
+        assert_eq!(get(m, SPI + 8), 0xd006d);
+        assert!(!spi_irq(m));
+    });
+    assert!(spi_irq(&m));
+    m.reset(rsemu_core::device::ResetKind::Warm);
+    assert!(!spi_irq(&m));
+}
+
 #[test]
 fn spi_drives_fixed_and_variable_select_and_holds_it_across_restore() {
     let mut bus = None;

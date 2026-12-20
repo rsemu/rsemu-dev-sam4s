@@ -35,7 +35,6 @@ struct State {
     // Connected outputs and pending publications are derived state.
     outputs: u32,
     dirty: u32,
-    irq: Option<bool>,
 }
 impl State {
     fn new(mask: u32) -> Self {
@@ -50,7 +49,6 @@ impl State {
             burst: Burst::default(),
             outputs: 0,
             dirty: mask,
-            irq: None,
         }
     }
     fn drive(&self, bit: u32) -> Drive {
@@ -247,14 +245,11 @@ impl Block for Pio {
                 s.sample(self.mask, self.touch.as_ref());
             }
             let irq = enabled && s.pending() & s.r[IMR] != 0;
-            let moved = s.irq.replace(irq) != Some(irq);
             let changes = (s.dirty != 0).then(|| *s);
             s.dirty = 0;
-            (moved.then_some(irq), changes)
+            (irq, changes)
         };
-        if let Some(irq) = irq {
-            self.lines.drive(irq);
-        }
+        self.lines.drive(irq);
         // A PDSR poll and accesses to unrelated pads need no wire locks.
         // Drive changes only after dropping all device locks.
         if let Some(s) = changes {
@@ -288,7 +283,6 @@ impl Block for Pio {
     }
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         let mut s = self.state.lock();
-        s.irq = None;
         s.dirty = self.mask;
         load_words(r, &mut s.r)?;
         s.inputs = r.read_u32()?;

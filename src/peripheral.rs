@@ -16,7 +16,7 @@ use rsemu_core::props::Props;
 use rsemu_core::sched::{Budget, Consumed};
 use rsemu_core::space::{MemAttrs, MemOps, MemResult, Region, RegionRef};
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
+use rsemu_core::sync::{AtomicBool, AtomicU8, LockRank, Mutex, Ordering};
 use rsemu_core::wire::{Level, WireId, WireSink, WireSource};
 
 pub(crate) fn merge(old: u32, v: u32, mask: u32) -> u32 {
@@ -40,6 +40,7 @@ pub(crate) fn load_words(r: &mut ChunkReader<'_>, words: &mut [u32]) -> Result<(
 #[derive(Debug)]
 pub(crate) struct Lines {
     enabled: AtomicBool,
+    published: AtomicU8,
     irq: Mutex<Option<WireSource>>,
 }
 
@@ -47,6 +48,7 @@ impl Default for Lines {
     fn default() -> Self {
         Self {
             enabled: AtomicBool::new(true),
+            published: AtomicU8::new(2),
             irq: Mutex::with_rank(LockRank::LEAF, None),
         }
     }
@@ -57,10 +59,20 @@ impl Lines {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    // Derived state. Force the first publication on connect and restore.
+    fn invalidate(&self) {
+        self.published.store(2, Ordering::Relaxed);
+    }
+
     pub(crate) fn drive(&self, high: bool) {
+        let high = self.enabled() && high;
+        if self.published.load(Ordering::Relaxed) == u8::from(high) {
+            return;
+        }
+        self.published.store(u8::from(high), Ordering::Relaxed);
         let irq = self.irq.lock().clone();
         if let Some(irq) = irq {
-            irq.set(Level::from_bool(self.enabled() && high));
+            irq.set(Level::from_bool(high));
         }
     }
 }
@@ -270,6 +282,7 @@ impl<P: Block> Device for Unit<P> {
     fn connect(&self, port: &str, src: WireSource) -> Result<()> {
         if port == "irq" {
             *self.block.lines().irq.lock() = Some(src);
+            self.block.lines().invalidate();
         } else if !self.block.output(port, src) {
             return Err(Error::Property(alloc::format!("unknown output {port}")));
         }
@@ -291,6 +304,7 @@ impl<P: Block> Device for Unit<P> {
         self.block.clock(control);
     }
     fn reset(&self, kind: ResetKind) {
+        self.block.lines().invalidate();
         self.block.reset(kind);
         self.block.refresh();
     }
@@ -300,6 +314,7 @@ impl<P: Block> Device for Unit<P> {
     }
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         let enabled = r.read_u8()? != 0;
+        self.block.lines().invalidate();
         self.block.load(r)?;
         self.block.lines().enabled.store(enabled, Ordering::Relaxed);
         self.block.refresh();
