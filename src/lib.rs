@@ -50,6 +50,24 @@ pub static BITBOX01_I2C: rsemu_core::machine::CatalogEntry = rsemu_core::machine
     source: include_str!("../machines/bitbox01-i2c.machine"),
 };
 
+/// Sample the active-low status LED on either Digital Bitbox board.
+///
+/// `Some(true)` means PA16 is low. The LED is off when the pad is
+/// released. Returns `None` if the board has no LED or PA16 net.
+/// This observes the output wire even when the PIO sample clock is off.
+#[cfg(feature = "machine-bitbox01")]
+#[must_use]
+pub fn bitbox01_led(machine: &rsemu_core::machine::Machine) -> Option<bool> {
+    machine.device("led")?;
+    let pioa = machine.device_index("pioa")?;
+    let net = machine.nets().iter().find(|net| {
+        net.sources()
+            .iter()
+            .any(|p| p.device == pioa && p.port == "out16")
+    })?;
+    Some(!net.wire().resolve_net().is_high())
+}
+
 /// Add this family to a machine catalog. Repeated calls are harmless.
 ///
 /// # Errors

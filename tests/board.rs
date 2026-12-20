@@ -440,6 +440,72 @@ mod bitbox01 {
         m
     }
 
+    #[test]
+    fn led_follows_the_pad_even_when_pio_sampling_is_stopped() {
+        use rsemu_dev_sam4s::bitbox01_led;
+        const LED: u32 = 1 << 16;
+        assert_eq!(bitbox01_led(&board()), None);
+        for name in ["bitbox01", "bitbox01-i2c"] {
+            let mut m = boot(name, "0");
+            assert_eq!(bitbox01_led(&m), Some(false));
+            put(&m, PIO + 0x60, LED); // Disable the internal pull-up.
+            assert_eq!(bitbox01_led(&m), Some(false));
+            put(&m, PIO + 0x10, LED); // Enable output. ODSR resets low.
+            assert_eq!(bitbox01_led(&m), Some(true));
+            assert_eq!(peek(&m, PIO + 0x3c) & LED, LED, "PDSR is clock-gated");
+            roundtrip(&mut m, |m| {
+                put(m, PIO + 0x30, LED);
+                assert_eq!(bitbox01_led(m), Some(false));
+            });
+            assert_eq!(bitbox01_led(&m), Some(true));
+            put(&m, PIO + 0x50, LED); // Open drain.
+            put(&m, PIO + 0x30, LED); // Released.
+            assert_eq!(bitbox01_led(&m), Some(false));
+            put(&m, PIO + 0x34, LED);
+            assert_eq!(bitbox01_led(&m), Some(true));
+            put(&m, PIO + 0x14, LED); // Switch back to input.
+            assert_eq!(bitbox01_led(&m), Some(false));
+            put(&m, PIO + 0x10, LED);
+            assert_eq!(bitbox01_led(&m), Some(true));
+            m.reset(rsemu_core::device::ResetKind::Cold);
+            assert_eq!(bitbox01_led(&m), Some(false));
+        }
+    }
+
+    #[test]
+    fn synthetic_guest_asserts_the_active_high_led_signal_on_a_board_extension() {
+        let mut c = Catalog::new();
+        rsemu_dev_sam4s::register(&mut c).unwrap();
+        // Test-only probe. No extra input connection on the stock boards.
+        let source = r#"
+            include "bitbox01.machine"
+            machine "probe" extends "bitbox01" {
+                wire led.out -> piob.in0
+            }"#;
+        // LDR r0,=PIOA; MOVS r1,#1; LSLS r1,#16; STR r1,[r0,#16]; B .
+        let image: Vec<u8> = [
+            0x2001_0000u32,
+            0x0040_0009,
+            0x2101_4802,
+            0x6101_0409,
+            0xe7fe,
+            PIO as u32,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        let opts = c.build_options().with_media("firmware", image);
+        let mut m = rsemu_core::machine::build("probe", source, c.registry(), &opts).unwrap();
+        const PIOB: u64 = 0x400e_1000;
+        put(&m, PMC + 0x10, 1 << 12);
+        assert_eq!(peek(&m, PIOB + 0x3c) & 1, 0);
+        run(&mut m);
+        assert_eq!(peek(&m, PIOB + 0x3c) & 1, 1);
+        assert_eq!(rsemu_dev_sam4s::bitbox01_led(&m), Some(true));
+        put(&m, PIO + 0x30, 1 << 16);
+        assert_eq!(peek(&m, PIOB + 0x3c) & 1, 0);
+    }
+
     fn spi(m: &Machine, cs: u32, request: &[u8]) -> u8 {
         put(m, SPI + 4, ((15 ^ (1 << cs)) << 16) | 1);
         let mut byte = 0;

@@ -1,8 +1,13 @@
 # Digital Bitbox, with SPI EEPROM and microSD on separate chip selects.
-# PA16 (pioa.out16) drives the active-low LED. See README for board wiring.
+# PA16 drives the active-low LED. See README for board wiring.
 include "sam4s4a.machine"
 machine "bitbox01" extends "sam4s4a" {
   param sd-size = 0
+
+  # Logical indication only. A released pad leaves the LED off.
+  object led "wire.not" { }
+  wire pioa.out16 -> led.in { pull = "up" }
+
   object eeprom "atmel.ataes132a" { bus = "spi", cs = 0 }
   object socket "sd.spi" { bus = "spi", cs = 1, slot = "sd0" }
   object card "sd.card" { mode = "spi", slot = "sd0", drive = "sd", size = sd-size }

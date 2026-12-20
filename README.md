@@ -82,16 +82,27 @@ a drive the socket starts empty, or set `sd-size = 8M` for a blank card.
 | `bitbox01` | SPI CS0 | SPI CS1 |
 | `bitbox01-i2c` | TWI0 address 0x50 | SPI CS0 |
 
-Both variants inherit the USB device port on `usb`. An observer can
-follow the active-low LED on `pioa.out16`. The wiring follows the
+Both variants inherit the USB device port on `usb`. The LED is active-low
+on PA16 (pin 14 on the 48-pin part). A host can sample it with
+`rsemu_dev_sam4s::bitbox01_led(&machine)`. The result is `Some(true)` when
+the pad is low, `Some(false)` when high, and `None` on the bare SAM4S4A.
+An extending machine can wire the active-high `led.out` to an observer.
+The indicator follows the pad even while the PIO sampling clock is off.
+A released line defaults high. The model tracks the digital level only,
+without LED current or brightness. The added `led` object changes the
+machine shape, so snapshots made before the LED was wired require the
+earlier board definition.
+
+The wiring follows the
 [board definitions](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/board_com.h#L38-L80)
 and [SPI controller setup](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/board_com.c#L148-L161).
 
 The ATAES132A starts with 4 KiB of synthetic user EEPROM. Its standard
 serial reads and writes work. Key storage, authenticated commands and
-capacitive touch sensing are outside this model. Tests run a small
-synthetic program, write and read the EEPROM, and issue SD CMD0 on
-each board. Running original firmware remains unverified.
+capacitive touch sensing are outside this model. Synthetic Thumb code
+drives the LED in a test board. Register-level tests exercise the LED,
+EEPROM reads and writes, and SD CMD0 on both variants. Running original
+firmware remains unverified.
 
 ## Developing
 
