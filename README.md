@@ -24,6 +24,13 @@ models the word latch, descriptor, page programming, erase and region locks.
 `sam4s.pio` exposes `inN`, `outN` and `irq`. The A and B banks expose
 PA0–20 and PB0–12. Disabling the peripheral clock holds the last pad sample.
 
+Attach transactional SPI slaves to the named `spi` fabric and I²C slaves
+to `twi0` and `twi1`. The SPI master supports fixed and variable select,
+loopback and holding selection across transfers. TWI handles seven-bit
+addresses, internal addressing, repeated START and multi-byte reads. The
+controllers use programmed I/O, without PDC or slave mode. The serial
+models follow chapters 33–34 of the datasheet.
+
 This model assumes flash boot. Oscillator and flash operations complete
 synchronously. The boot ROM, watchdog expiry, external reset pulse, analog
 peripherals, pin mux routing, debounce timing and parallel capture are outside

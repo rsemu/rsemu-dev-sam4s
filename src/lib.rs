@@ -15,7 +15,11 @@ mod peripheral;
 #[cfg(feature = "dev-sam4s")]
 mod pio;
 #[cfg(feature = "dev-sam4s")]
+mod spi;
+#[cfg(feature = "dev-sam4s")]
 mod system;
+#[cfg(feature = "dev-sam4s")]
+mod twi;
 
 /// The 48-pin SAM4S4A rev B in flash boot mode.
 #[cfg(feature = "machine-sam4s4a")]
@@ -45,7 +49,14 @@ pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Resul
         };
     }
     catalog.versioned_family("dev-sam4s", VERSION, |catalog| {
-        classes!(catalog, system::System, eefc::Eefc, pio::Pio);
+        classes!(
+            catalog,
+            system::System,
+            eefc::Eefc,
+            pio::Pio,
+            spi::Spi,
+            twi::Twi
+        );
         #[cfg(feature = "machine-sam4s4a")]
         {
             rsemu_cpu_arm::register(catalog)?;

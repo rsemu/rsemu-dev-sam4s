@@ -28,11 +28,15 @@ fn firmware() -> Vec<u8> {
     .collect()
 }
 fn board() -> Machine {
+    attached(|_| {})
+}
+fn attached(attach: impl FnOnce(&rsemu_core::hosts::HostObjects)) -> Machine {
     let mut c = Catalog::new();
     rsemu_dev_sam4s::register(&mut c).unwrap();
     rsemu_dev_sam4s::register(&mut c).unwrap();
     let d = c.machine("sam4s4a").unwrap();
     let opts = c.build_options().with_media("firmware", firmware());
+    attach(&opts.realize.hosts);
     rsemu_core::machine::build(d.name, d.source, c.registry(), &opts).unwrap()
 }
 fn read(m: &Machine, a: u64, attrs: MemAttrs) -> u32 {
@@ -160,4 +164,112 @@ fn latch_descriptor_program_and_sector_erase_are_snapshotted() {
     put(&m, EEFC + 4, 0x5a00_2011);
     assert_eq!(peek(&m, addr), u32::MAX);
     assert_eq!(peek(&m, FLASH), 0x2001_0000);
+}
+
+use rsemu_bus::{i2c, spi};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug)]
+struct Inverter;
+impl spi::SpiSlave for Inverter {
+    fn format(&self) -> spi::Format {
+        spi::Format::default()
+    }
+    fn select(&self, _: bool) {}
+    fn transfer(&self, word: u32) -> u32 {
+        !word
+    }
+}
+
+const SPI: u64 = 0x4000_8000;
+const TWI: u64 = 0x4001_8000;
+
+#[test]
+fn spi_drives_fixed_and_variable_select_and_holds_it_across_restore() {
+    let mut bus = None;
+    let mut m = attached(|hosts| {
+        let link = spi::buses::open(hosts, "spi").unwrap();
+        link.attach(spi::ChipSelect(1), Arc::new(Inverter)).unwrap();
+        bus = Some(link);
+    });
+    let bus = bus.unwrap();
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0xd0001);
+    put(&m, SPI + 0x34, 0x10a);
+    put(&m, SPI, 1);
+    put(&m, SPI + 12, 0x6d);
+    assert_eq!(peek(&m, SPI + 8), 0xd0092);
+    assert_eq!(bus.selected(), Some(spi::ChipSelect(1)));
+    roundtrip(&mut m, |m| put(m, SPI, 1 << 24));
+    assert_eq!(bus.selected(), Some(spi::ChipSelect(1)));
+    assert_eq!(peek(&m, SPI + 16) & 1, 1);
+    assert_eq!(get(&m, SPI + 8), 0xd0092);
+    assert_eq!(peek(&m, SPI + 16) & 1, 0);
+    put(&m, SPI + 4, 0x23);
+    put(&m, SPI + 12, 0x010d_0033);
+    assert_eq!(get(&m, SPI + 8), 0xd00cc);
+    assert_eq!(bus.selected(), None);
+}
+
+#[derive(Debug, Default)]
+struct Sensor {
+    writes: Mutex<Vec<u8>>,
+    responses: Mutex<Vec<i2c::Ack>>,
+}
+impl i2c::I2cSlave for Sensor {
+    fn address(&self, a: i2c::Address, _: i2c::Direction) -> i2c::Ack {
+        if a == i2c::Address::Seven(0x3c) {
+            i2c::Ack::Ack
+        } else {
+            i2c::Ack::Nack
+        }
+    }
+    fn write(&self, b: u8) -> i2c::Ack {
+        self.writes.lock().unwrap().push(b);
+        i2c::Ack::Ack
+    }
+    fn read(&self) -> u8 {
+        0xa0 + self.responses.lock().unwrap().len() as u8
+    }
+    fn read_ack(&self, ack: i2c::Ack) {
+        self.responses.lock().unwrap().push(ack);
+    }
+    fn stop(&self) {}
+}
+
+#[test]
+fn twi_holds_an_open_transaction_and_reads_a_multi_byte_sensor_register() {
+    let sensor = Arc::new(Sensor::default());
+    let mut m = attached(|hosts| {
+        i2c::buses::open(hosts, "twi0")
+            .unwrap()
+            .attach(sensor.clone())
+            .unwrap()
+    });
+    put(&m, PMC + 0x10, 1 << 19);
+    put(&m, TWI, 4);
+    put(&m, TWI + 4, 0x3c0000);
+    put(&m, TWI + 0x34, 0x99);
+    roundtrip(&mut m, |m| put(m, TWI, 2));
+    put(&m, TWI + 0x34, 0x77);
+    put(&m, TWI, 2);
+    put(&m, TWI + 4, 0x3c1200);
+    put(&m, TWI + 0xc, 0x1234);
+    put(&m, TWI, 1);
+    assert_eq!(*sensor.writes.lock().unwrap(), [0x99, 0x77, 0x12, 0x34]);
+    assert_eq!(peek(&m, TWI + 0x30), 0xa0);
+    assert_eq!(get(&m, TWI + 0x30), 0xa0);
+    assert_eq!(get(&m, TWI + 0x30), 0xa1);
+    put(&m, TWI, 2);
+    assert_eq!(get(&m, TWI + 0x30), 0xa2);
+    assert_eq!(
+        *sensor.responses.lock().unwrap(),
+        [i2c::Ack::Ack, i2c::Ack::Ack, i2c::Ack::Nack]
+    );
+    assert_eq!(get(&m, TWI + 0x20) & 3, 1);
+    put(&m, TWI + 4, 0x3d1000);
+    put(&m, TWI, 3);
+    assert_eq!(peek(&m, TWI + 0x20) & 0x101, 0x101);
+    assert_eq!(get(&m, TWI + 0x20) & 0x101, 0x101);
+    assert_eq!(get(&m, TWI + 0x20) & 0x101, 1);
 }

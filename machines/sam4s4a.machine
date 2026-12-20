@@ -38,4 +38,19 @@ machine "sam4s4a" {
   wire sys.pid12 -> piob.gate
   wire pioa.irq -> cpu.irq11
   wire piob.irq -> cpu.irq12
+
+  object spi "sam4s.spi" { bus = "spi" }
+  map mem 0x40008000 size 0x128 = spi
+  wire sys.pid21 -> spi.gate
+  wire spi.irq -> cpu.irq21
+
+  osc twi-poll = 1000000 Hz
+  object twi0 "sam4s.twi" { clock = twi-poll, bus = "twi0" }
+  object twi1 "sam4s.twi" { clock = twi-poll, bus = "twi1" }
+  map mem 0x40018000 size 0x128 = twi0
+  map mem 0x4001c000 size 0x128 = twi1
+  wire sys.pid19 -> twi0.gate
+  wire sys.pid20 -> twi1.gate
+  wire twi0.irq -> cpu.irq19
+  wire twi1.irq -> cpu.irq20
 }
