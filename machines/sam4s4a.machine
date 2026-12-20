@@ -1,0 +1,41 @@
+# Microchip SAM4S Series, Atmel-11100K, Figure 8-1 and Table 11-1.
+# Boot on flash (GPNVM1 set). Both addresses access the same flash array.
+machine "sam4s4a" {
+  param engine = "interp"
+  param crystal-hz = 12000000
+  space mem { width = 32 }
+  osc rc = 4000000 Hz
+  object cpuclk "clock" { clock = rc }
+  object cpu "cpu.arm.v7m" {
+    clock = cpuclk
+    space = mem
+    part = "cortex-m4"
+    engine = engine
+    priority-bits = 4
+    mpu = true
+    bit-band = true
+  }
+
+  object sys "sam4s.system" { cpu-clock = "cpuclk", crystal-hz = crystal-hz }
+  map mem 0x400e0400 size 0x114 = sys.pmc
+  map mem 0x400e0740 size 8 = sys.chipid
+  map mem 0x400e1400 size 0xb0 = sys.sysc
+  wire sys.irq -> cpu.irq5
+
+  object eefc "sam4s.eefc" { image = "firmware" }
+  object sram "ram" { size = 64K }
+  map mem 0x00000000 size 256K = eefc.flash
+  map mem 0x00400000 size 256K = eefc.flash
+  map mem 0x20000000 size 64K = sram
+  map mem 0x400e0a00 size 16 = eefc.regs
+  wire eefc.irq -> cpu.irq6
+
+  object pioa "sam4s.pio" { pins = 21 }
+  object piob "sam4s.pio" { pins = 13 }
+  map mem 0x400e0e00 size 0x200 = pioa
+  map mem 0x400e1000 size 0x200 = piob
+  wire sys.pid11 -> pioa.gate
+  wire sys.pid12 -> piob.gate
+  wire pioa.irq -> cpu.irq11
+  wire piob.irq -> cpu.irq12
+}

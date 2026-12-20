@@ -1,0 +1,201 @@
+//! Parallel I/O, Atmel-11100K §31. PDSR and edge detection sample only
+//! while clocked. Pad configuration and output drive work without MCK.
+
+use crate::peripheral::{Block, Lines, class, load_words, merge, save_words};
+use alloc::sync::Arc;
+use rsemu_core::device::{DeviceClass, PropertySpec, ResetKind};
+use rsemu_core::error::Result;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, port_index};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::state::{ChunkReader, ChunkWriter};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::wire::{Drive, Level, WireSource};
+
+const PSR: usize = 2;
+const OSR: usize = 6;
+const ODSR: usize = 14;
+const PDSR: usize = 15;
+const IMR: usize = 18;
+const ISR: usize = 19;
+const MDSR: usize = 22;
+const PUSR: usize = 26;
+const PPDSR: usize = 38;
+const OWSR: usize = 42;
+const AIMMR: usize = 46;
+const ELSR: usize = 50;
+const FRLHSR: usize = 54;
+
+#[derive(Debug, Clone, Copy)]
+struct State {
+    r: [u32; 65],
+    wired: u32,
+    inputs: u32,
+}
+impl State {
+    fn new(mask: u32) -> Self {
+        let mut r = [0; 65];
+        r[PSR] = mask;
+        r[PPDSR] = mask;
+        r[PDSR] = mask;
+        Self {
+            r,
+            wired: 0,
+            inputs: 0,
+        }
+    }
+    fn drive(&self, bit: u32) -> Drive {
+        let r = &self.r;
+        if r[PSR] & r[OSR] & bit != 0 {
+            if r[ODSR] & bit == 0 {
+                return Drive::Low;
+            }
+            if r[MDSR] & bit == 0 {
+                return Drive::High;
+            }
+        }
+        if r[PUSR] & bit == 0 {
+            Drive::WeakHigh
+        } else if r[PPDSR] & bit == 0 {
+            Drive::WeakLow
+        } else {
+            Drive::HiZ
+        }
+    }
+    fn sample(&mut self, mask: u32) {
+        let r = &mut self.r;
+        let output = r[PSR] & r[OSR] & !(r[MDSR] & r[ODSR]);
+        let local = (r[ODSR] & output) | (!output & !r[PUSR]);
+        let new = merge(local, self.inputs, self.wired) & mask;
+        let changed = r[PDSR] ^ new;
+        r[PDSR] = new;
+        let active = !(new ^ r[FRLHSR]);
+        r[ISR] |= changed & (!r[AIMMR] | (!r[ELSR] & active));
+    }
+    fn pending(&self) -> u32 {
+        let r = &self.r;
+        r[ISR] | (r[AIMMR] & r[ELSR] & !(r[PDSR] ^ r[FRLHSR]))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Pio {
+    lines: Lines,
+    mask: u32,
+    state: Mutex<State>,
+    pins: Mutex<[Option<WireSource>; 32]>,
+}
+
+impl Block for Pio {
+    const CLASS: &'static DeviceClass = &class::<Self>(
+        "sam4s.pio",
+        "Parallel I/O Controller",
+        &[PropertySpec {
+            name: "pins",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "number of bonded pads from pin zero",
+        }],
+    );
+    const MAP: &'static [(&'static str, u32, u32)] = &[("regs", 0, 0x200)];
+    fn new(props: &Props) -> Result<Arc<Self>> {
+        let mut p = props.reader();
+        let count = p.or_range("pins", 32u64, 1..=32)?;
+        p.finish()?;
+        let mask = u32::MAX >> (32 - count);
+        Ok(Arc::new(Self {
+            lines: Lines::default(),
+            mask,
+            state: Mutex::with_rank(LockRank::DEVICE, State::new(mask)),
+            pins: Mutex::with_rank(LockRank::LEAF, [const { None }; 32]),
+        }))
+    }
+    fn lines(&self) -> &Lines {
+        &self.lines
+    }
+    fn accessible(&self, _: u32) -> bool {
+        true
+    }
+    fn schema(s: ClassSchema) -> ClassSchema {
+        s.port_bank("in", PortDir::In, 32)
+            .port_bank("out", PortDir::Out, 32)
+    }
+    fn input_index(&self, port: &str) -> Option<u32> {
+        let i = port_index(port, "in", self.mask.count_ones())?;
+        self.state.lock().wired |= 1 << i;
+        Some(i)
+    }
+    fn input(&self, n: u32, level: Level) {
+        let mut s = self.state.lock();
+        s.inputs = merge(s.inputs, u32::from(level.is_high()) << n, 1 << n);
+    }
+    fn output(&self, port: &str, src: WireSource) -> bool {
+        let Some(i) = port_index(port, "out", self.mask.count_ones()) else {
+            return false;
+        };
+        self.pins.lock()[i as usize] = Some(src);
+        true
+    }
+    fn read(&self, off: u32, _: u32, debug: bool) -> u32 {
+        let mut s = self.state.lock();
+        if off == 0x4c {
+            let value = s.pending();
+            if !debug {
+                s.r[ISR] = 0;
+            }
+            return value;
+        }
+        s.r.get(off as usize / 4).copied().unwrap_or(0)
+    }
+    fn write(&self, off: u32, v: u32, m: u32) {
+        let mut s = self.state.lock();
+        let r = &mut s.r;
+        let i = off as usize / 4;
+        let v = v & self.mask;
+        match off {
+            0x00 | 0x10 | 0x20 | 0x30 | 0x40 | 0x50 | 0x60 | 0x90 | 0xa0 | 0xb0 => r[i + 2] |= v,
+            0x04 | 0x14 | 0x24 | 0x34 | 0x44 | 0x54 | 0xa4 | 0xb4 => r[i + 1] &= !v,
+            0x38 => r[ODSR] = merge(r[ODSR], v, m & r[OWSR]),
+            0x64 => r[PUSR] &= !(v & r[PPDSR]),
+            0x94 => r[PPDSR] &= !(v & r[PUSR]),
+            0x70 | 0x74 | 0x100 => r[i] = merge(r[i], v, m),
+            0x8c => r[i] = merge(r[i], v, m & 0x3fff),
+            0x80 | 0xc0 | 0xd0 => r[i + 2] &= !v,
+            0x84 | 0xc4 | 0xd4 => r[i + 1] |= v,
+            _ => {}
+        }
+    }
+    fn refresh(&self) {
+        let s = {
+            let mut s = self.state.lock();
+            if self.lines.enabled() {
+                s.sample(self.mask);
+            }
+            *s
+        };
+        self.lines.drive(s.pending() & s.r[IMR] != 0);
+        let pins = self.pins.lock().clone();
+        for (i, p) in pins.iter().enumerate() {
+            if let Some(p) = p {
+                p.drive(s.drive(1 << i));
+            }
+        }
+    }
+    fn reset(&self, _: ResetKind) {
+        let mut s = self.state.lock();
+        *s = State {
+            wired: s.wired,
+            inputs: s.inputs,
+            ..State::new(self.mask)
+        };
+    }
+    fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
+        let s = *self.state.lock();
+        save_words(w, &s.r)?;
+        save_words(w, &[s.inputs])
+    }
+    fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
+        let mut s = self.state.lock();
+        load_words(r, &mut s.r)?;
+        load_words(r, core::slice::from_mut(&mut s.inputs))
+    }
+}

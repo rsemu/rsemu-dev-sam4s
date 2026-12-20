@@ -6,6 +6,26 @@
 /// Package version recorded with machine snapshots.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(feature = "dev-sam4s")]
+extern crate alloc;
+#[cfg(feature = "dev-sam4s")]
+mod eefc;
+#[cfg(feature = "dev-sam4s")]
+mod peripheral;
+#[cfg(feature = "dev-sam4s")]
+mod pio;
+#[cfg(feature = "dev-sam4s")]
+mod system;
+
+/// The 48-pin SAM4S4A rev B in flash boot mode.
+#[cfg(feature = "machine-sam4s4a")]
+pub static SAM4S4A: rsemu_core::machine::CatalogEntry = rsemu_core::machine::CatalogEntry {
+    name: "sam4s4a",
+    summary: "ATSAM4S4A Cortex-M4 with 256 KiB of flash and 64 KiB of SRAM",
+    media: &["firmware"],
+    source: include_str!("../machines/sam4s4a.machine"),
+};
+
 /// Add this family to a machine catalog. Repeated calls are harmless.
 ///
 /// # Errors
@@ -13,5 +33,25 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Returns an error if the catalog contains conflicting registrations.
 #[cfg(feature = "dev-sam4s")]
 pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> {
-    catalog.versioned_family("dev-sam4s", VERSION, |_| Ok(()))
+    use alloc::sync::Arc;
+    use peripheral::{Block, Unit};
+    macro_rules! classes {
+        ($c:ident, $($ty:ty),+ $(,)?) => {
+            $c.add_classes(
+                |r| { $(r.add(<$ty>::CLASS)?;)+ Ok(()) },
+                |b| { $(b.bind(<$ty>::CLASS.name, |props| Ok(Arc::new(Unit::<$ty>::new(props)?)))?;)+ Ok(()) },
+                alloc::vec![$(Unit::<$ty>::schema()),+],
+            )?
+        };
+    }
+    catalog.versioned_family("dev-sam4s", VERSION, |catalog| {
+        classes!(catalog, system::System, eefc::Eefc, pio::Pio);
+        #[cfg(feature = "machine-sam4s4a")]
+        {
+            rsemu_cpu_arm::register(catalog)?;
+            rsemu_bus::register(catalog)?;
+            catalog.add_machine(&SAM4S4A)?;
+        }
+        Ok(())
+    })
 }
