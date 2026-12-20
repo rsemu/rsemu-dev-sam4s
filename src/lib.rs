@@ -108,6 +108,15 @@ pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Resul
                 out.extend_from_slice(&[0; 6]);
                 Ok(())
             })?;
+        catalog
+            .migrations_mut()
+            .register("sam4s.spi", 1, |r, out| {
+                use rsemu_core::state::Source;
+                out.extend_from_slice(r.take(r.remaining())?);
+                // Idle PDC channels with no buffers programmed.
+                out.extend_from_slice(&[0; 9 * 4]);
+                Ok(())
+            })?;
         #[cfg(feature = "machine-sam4s4a")]
         {
             rsemu_cpu_arm::register(catalog)?;

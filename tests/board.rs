@@ -588,4 +588,223 @@ mod bitbox01 {
         put(&m, TWI, 3);
         assert_eq!(get(&m, TWI + 0x30), 0x43);
     }
+
+    fn block_transfer(m: &Machine, bytes: &[u8]) -> Vec<u8> {
+        let mem = m.space("mem").unwrap();
+        mem.write_bytes(SRC, bytes, MemAttrs::DEFAULT).unwrap();
+        put(m, PDC + 0x20, 0x202);
+        buffers(m, SRC, DST, bytes.len() as u32);
+        put(m, PDC + 0x20, 0x101);
+        assert_eq!(get(m, SPI + 0x10) & 0xf9, 0xf0);
+        let mut rx = vec![0; bytes.len()];
+        mem.read_bytes(DST, &mut rx, MemAttrs::DEFAULT).unwrap();
+        rx
+    }
+
+    #[test]
+    fn pdc_writes_and_reads_a_synthetic_sector_on_both_spi_layouts() {
+        for (name, cs) in [("bitbox01", 1), ("bitbox01-i2c", 0)] {
+            let m = boot(name, "8M");
+            assert_eq!(cmd0(&m, cs), 1);
+            assert_eq!(spi(&m, cs, &[0x48, 0, 0, 1, 0xaa, 0x87, 255, 255]), 1);
+            assert_eq!(spi(&m, cs, &[0x77, 0, 0, 0, 0, 1, 255, 255]), 1);
+            assert_eq!(spi(&m, cs, &[0x69, 0x40, 0, 0, 0, 1, 255, 255]), 0);
+
+            // CMD24, then the token and one block. CSAAT retains selection
+            // between the command and data descriptors.
+            let response = block_transfer(&m, &[0x58, 0, 0, 0, 0, 1, 255, 255]);
+            assert_eq!(response[7], 0);
+            let mut write = vec![0xfe];
+            write.extend((0..512).map(|i| (i ^ (i >> 3)) as u8));
+            write.extend([255; 4]); // CRC off, data response and busy.
+            assert_eq!(block_transfer(&m, &write)[515] & 0x1f, 5);
+            put(&m, SPI, 1 << 24);
+
+            let response = block_transfer(&m, &[0x51, 0, 0, 0, 0, 1, 255, 255]); // CMD17
+            assert_eq!(response[7], 0);
+            let read = block_transfer(&m, &[255; 516]);
+            assert_eq!(read[..2], [0xff, 0xfe]); // One filler byte before the token.
+            assert_eq!(read[2..514], write[1..513]);
+            put(&m, SPI, 1 << 24);
+        }
+    }
+}
+
+const PDC: u64 = SPI + 0x100;
+const SRC: u64 = 0x2000_0100;
+const DST: u64 = 0x2000_0800;
+
+fn buffers(m: &Machine, tx: u64, rx: u64, count: u32) {
+    put(m, PDC, rx as u32);
+    put(m, PDC + 4, count);
+    put(m, PDC + 8, tx as u32);
+    put(m, PDC + 12, count);
+}
+
+#[test]
+fn spi_pdc_chains_buffers_and_finishes_with_interrupt() {
+    let mut m = board();
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0xd0081); // Local loopback, CS1.
+    put(&m, SRC, 0x44332211);
+    buffers(&m, SRC, DST, 2);
+    put(&m, PDC + 0x10, DST as u32 + 8);
+    put(&m, PDC + 0x14, 2);
+    put(&m, PDC + 0x18, SRC as u32 + 2);
+    put(&m, PDC + 0x1c, 0xffff_0002);
+    assert_eq!(peek(&m, PDC + 0x1c), 2);
+    put(&m, SPI + 0x14, 0xf0);
+    assert_eq!(get(&m, SPI + 16) & 0xf0, 0);
+    put(&m, PDC + 0x20, 0x303); // Disable wins.
+    assert_eq!(get(&m, PDC + 0x24), 0);
+    put(&m, PDC + 0x20, 0x101);
+    assert_eq!(get(&m, PDC + 0x24), 0x101);
+    assert!(!spi_irq(&m));
+    assert_eq!(peek(&m, DST), 0);
+    roundtrip(&mut m, |m| put(m, SPI, 1));
+    put(&m, SPI, 1);
+    assert_eq!(peek(&m, DST), 0x2211);
+    assert_eq!(peek(&m, DST + 8), 0x4433);
+    assert_eq!(peek(&m, PDC), DST as u32 + 10);
+    assert_eq!(peek(&m, PDC + 8), SRC as u32 + 4);
+    for offset in [4, 12, 16, 20, 24, 28] {
+        assert_eq!(peek(&m, PDC + offset), 0);
+    }
+    assert!(spi_irq(&m));
+    assert_eq!(get(&m, SPI + 16) & 0xf9, 0xf0); // All complete, no overrun.
+    put(&m, PDC + 0x20, 0x202);
+    buffers(&m, SRC, DST, 1);
+    assert!(!spi_irq(&m));
+}
+
+#[test]
+fn spi_pdc_receive_honors_wait_for_read_and_can_resume_after_restore() {
+    let mut m = board();
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0xd00a1); // Loopback with WDRBT.
+    put(&m, SPI, 1);
+    put(&m, SRC, 0x44332211);
+    buffers(&m, SRC, DST, 1);
+    put(&m, PDC + 0x18, SRC as u32 + 1);
+    put(&m, PDC + 0x1c, 2);
+    put(&m, PDC + 0x20, 0x100); // No receive channel yet.
+    assert_eq!(get(&m, PDC + 12), 2);
+    assert_eq!(get(&m, SPI + 16) & 0xa0, 0x20); // ENDTX without TXBUFE.
+    assert_eq!(peek(&m, SPI + 8), 0xd0011); // Debug read leaves TX stalled.
+    assert_eq!(get(&m, PDC + 12), 2);
+    assert_eq!(get(&m, SPI + 8), 0xd0011);
+    assert_eq!(get(&m, PDC + 12), 1);
+    put(&m, PDC + 4, 2);
+    roundtrip(&mut m, |m| put(m, PDC + 0x20, 1));
+    put(&m, PDC + 0x20, 1);
+    assert_eq!(peek(&m, DST), 0x3322);
+    assert_eq!(get(&m, SPI + 16) & 0xf9, 0xf0);
+    // No dummy TX words when only a receive descriptor is available.
+    put(&m, PDC + 4, 1);
+    assert_eq!(get(&m, PDC + 4), 1);
+    put(&m, SPI + 12, 0x44);
+    assert_eq!(peek(&m, DST), 0x443322);
+}
+
+#[test]
+fn spi_pdc_fixed_halfwords_variable_words_and_flash_alias() {
+    let m = board();
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0xd0081);
+    put(&m, SPI + 0x34, 0x40); // 12-bit data in halfwords.
+    put(&m, SPI, 1);
+    put(&m, SRC, 0xf123_f456);
+    buffers(&m, SRC, DST, 2);
+    put(&m, PDC + 0x20, 0x101);
+    assert_eq!(peek(&m, DST), 0x0123_0456);
+    assert_eq!(get(&m, PDC + 8), SRC as u32 + 4);
+    put(&m, PDC + 0x20, 0x202);
+    put(&m, SPI + 4, 0x83); // Variable chip select, local loopback.
+    put(&m, SRC, 0x010d_f456);
+    put(&m, SRC + 4, 0x010e_f123);
+    buffers(&m, SRC, DST, 2);
+    put(&m, PDC + 0x20, 0x101);
+    assert_eq!(peek(&m, DST), 0x000d_0456);
+    assert_eq!(peek(&m, DST + 4), 0x000e_0023);
+    assert_eq!(get(&m, PDC + 8), SRC as u32 + 8);
+    for tx in [0, FLASH] {
+        put(&m, PDC + 0x20, 0x202);
+        put(&m, SPI + 4, 0xe0081);
+        buffers(&m, tx, DST, 4);
+        put(&m, PDC + 0x20, 0x101);
+        assert_eq!(peek(&m, DST), 0x2001_0000);
+    }
+}
+
+#[test]
+fn spi_pdc_honors_clock_gate_and_survives_spi_only_reset() {
+    let mut m = board();
+    put(&m, PMC + 0x10, 1 << 21);
+    buffers(&m, SPI + 8, DST, 2); // Outside target memory. Never access MMIO.
+    put(&m, PDC + 0x20, 0x101);
+    put(&m, SPI, 0x80);
+    assert_eq!(get(&m, PDC + 0x24), 0x101);
+    put(&m, SPI + 4, 0x81);
+    put(&m, SPI, 1);
+    assert_eq!(get(&m, PDC + 12), 2);
+    put(&m, PMC + 0x14, 1 << 21);
+    put(&m, PDC + 8, SRC as u32);
+    assert_eq!(get(&m, PDC + 12), 0);
+    put(&m, PMC + 0x10, 1 << 21);
+    assert_eq!(get(&m, PDC + 8), SPI as u32 + 8);
+    put(&m, SRC, 0xabcd);
+    put(&m, PDC + 8, SRC as u32);
+    assert_eq!(peek(&m, DST), 0xabcd);
+    m.reset(rsemu_core::device::ResetKind::Warm);
+    put(&m, PMC + 0x10, 1 << 21);
+    assert_eq!(get(&m, PDC + 0x24), 0);
+    assert_eq!(get(&m, PDC), 0);
+}
+
+#[test]
+fn spi_legacy_snapshot_keeps_selection_with_idle_pdc() {
+    let m = board();
+    let mut old = vec![0; 1 + 8 * 4 + 1]; // Clock gate, eight SPI registers and CS.
+    old[0] = 1;
+    old[9..13].copy_from_slice(&0x102f3u32.to_le_bytes());
+    old[33] = 1;
+    let upgraded = m
+        .migrations()
+        .upgrade("sam4s.spi", 1, 2, old.as_slice().into())
+        .unwrap();
+    assert_eq!(upgraded[..old.len()], old);
+    assert_eq!(upgraded[old.len()..], [0; 36]);
+}
+
+#[test]
+fn thumb_starts_spi_dma_and_irq21_handler_observes_received_data() {
+    let mut image = vec![0u32; 64];
+    image[0] = 0x2001_0000;
+    image[1] = 0x0040_0101;
+    image[16 + 21] = 0x0040_0121;
+    // Enable IRQ21 in NVIC_ISER0, enable both channels in PTCR and park.
+    image.extend([
+        0x2101_4804,
+        0x6001_0549,
+        0xf240_4803,
+        0x6001_1101,
+        0xbf00_e7fe,
+        0xe000_e100,
+        PDC as u32 + 0x20,
+        0,
+    ]);
+    // The RXBUFF handler copies the received word and parks.
+    image.extend([0x6801_4801, 0xe7fe_6041, DST as u32]);
+    let mut m = with_image(
+        image.into_iter().flat_map(u32::to_le_bytes).collect(),
+        |_| {},
+    );
+    put(&m, PMC + 0x10, 1 << 21);
+    put(&m, SPI + 4, 0x81);
+    put(&m, SPI, 1);
+    put(&m, SRC, 0x1234_5678);
+    buffers(&m, SRC, DST, 4);
+    put(&m, SPI + 0x14, 0x40);
+    run(&mut m);
+    assert_eq!(peek(&m, DST + 4), 0x1234_5678);
 }

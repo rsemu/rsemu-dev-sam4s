@@ -49,9 +49,26 @@ PA0–20 and PB0–12. Disabling the peripheral clock holds the last pad sample.
 Attach transactional SPI slaves to the named `spi` fabric and I²C slaves
 to `twi0` and `twi1`. The SPI master supports fixed and variable select,
 loopback and holding selection across transfers. TWI handles seven-bit
-addresses, internal addressing, repeated START and multi-byte reads. The
-controllers use programmed I/O, without PDC or slave mode. The serial
-models follow chapters 33–34 of the datasheet.
+addresses, internal addressing, repeated START and multi-byte reads.
+TWI uses programmed I/O. Both serial controllers are master-only.
+
+The SPI master also supports the Peripheral DMA Controller (PDC). Set
+the current and optional next buffer pointers and counts at SPI offsets
+0x100–0x11c, then enable the receive and transmit channels in SPI_PTCR
+(0x120). For a full-duplex transfer enable RX first or both together.
+A receive buffer alone supplies no clocks. Fixed chip select uses one byte
+per 8-bit frame or one halfword per 9–16-bit frame. Variable chip select
+uses one word per frame. SPI_SR reports ENDRX, ENDTX, RXBUFF and TXBUFE.
+SPI software reset leaves the PDC intact. A machine reset clears it.
+Older snapshots restore with idle PDC channels.
+
+Boards bind the SPI master to its DMA address space with `space = mem`.
+Both directions support internal SRAM. Transmit can also use internal
+flash at either mapping. An inaccessible buffer leaves a pending request.
+Transfers run synchronously to completion or until blocked, for example
+by WDRBT waiting for a read of SPI_RDR. Adjacent PDC transfers assume
+back-to-back reloads. The model omits clock delays and bus arbitration.
+See chapters 27 and 33–34 of the datasheet.
 
 The full-speed USB device controller `sam4s.udp` attaches to port zero
 of the `usb` bus when firmware enables the pull-up. The PMC controls the
@@ -101,7 +118,7 @@ The ATAES132A starts with 4 KiB of synthetic user EEPROM. Its standard
 serial reads and writes work. Key storage and authenticated commands
 are outside this model. Synthetic Thumb code drives the LED and scans
 the touch electrode. Register-level tests exercise the LED, EEPROM reads
-and writes, and SD CMD0 on both variants. Running original firmware
+and writes, and SD sector transfers on both variants. Running original firmware
 remains unverified.
 
 ### Touch input
