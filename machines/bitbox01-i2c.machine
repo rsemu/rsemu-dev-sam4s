@@ -1,0 +1,6 @@
+# Digital Bitbox variant with the EEPROM on TWI0 and SPI CS0 for microSD.
+include "bitbox01.machine"
+machine "bitbox01-i2c" extends "bitbox01" {
+  replace object eeprom "atmel.ataes132a" { bus = "twi0", interface = "i2c", address = 0x50 }
+  replace object socket "sd.spi" { bus = "spi", cs = 0, slot = "sd0" }
+}

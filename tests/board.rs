@@ -417,3 +417,66 @@ fn usb_reset_wakes_a_thumb_guest_on_irq34() {
     run(&mut m);
     assert_eq!(peek(&m, 0x2000_0000), 123);
 }
+
+#[cfg(feature = "machine-bitbox01")]
+mod bitbox01 {
+    use super::*;
+
+    fn boot(name: &str, size: &str) -> Machine {
+        let mut c = Catalog::new();
+        rsemu_dev_sam4s::register(&mut c).unwrap();
+        let d = c.machine(name).unwrap();
+        let opts = c
+            .build_options()
+            .with_media("firmware", firmware())
+            .with_param("sd-size", size);
+        let mut m = rsemu_core::machine::build(d.name, d.source, c.registry(), &opts).unwrap();
+        run(&mut m);
+        assert_eq!(peek(&m, 0x2000_0000), 42);
+        put(&m, PMC + 0x10, 1 << 21 | 1 << 19);
+        put(&m, SPI + 0x30, 0x10a);
+        put(&m, SPI + 0x34, 0x10a);
+        put(&m, SPI, 1);
+        m
+    }
+
+    fn spi(m: &Machine, cs: u32, request: &[u8]) -> u8 {
+        put(m, SPI + 4, ((15 ^ (1 << cs)) << 16) | 1);
+        let mut byte = 0;
+        for b in request {
+            put(m, SPI + 12, u32::from(*b));
+            byte = get(m, SPI + 8) as u8;
+        }
+        put(m, SPI, 1 << 24);
+        byte
+    }
+
+    fn cmd0(m: &Machine, cs: u32) -> u8 {
+        spi(m, cs, &[0x40, 0, 0, 0, 0, 0x95, 0xff, 0xff])
+    }
+
+    #[test]
+    fn spi_eeprom_and_card_have_independent_chip_selects() {
+        let m = boot("bitbox01", "8M");
+        spi(&m, 0, &[6]);
+        spi(&m, 0, &[2, 0, 0x44, 0x37]);
+        assert_eq!(cmd0(&m, 1), 1);
+        assert_eq!(spi(&m, 0, &[3, 0, 0x44, 0xff]), 0x37);
+        let empty = boot("bitbox01", "0");
+        assert_eq!(cmd0(&empty, 1), 0xff);
+    }
+
+    #[test]
+    fn twi_eeprom_leaves_first_select_for_card() {
+        let m = boot("bitbox01-i2c", "8M");
+        put(&m, TWI, 4);
+        put(&m, TWI + 4, 0x500200);
+        put(&m, TWI + 0xc, 0x203);
+        put(&m, TWI + 0x34, 0x43);
+        put(&m, TWI, 2);
+        assert_eq!(cmd0(&m, 0), 1);
+        put(&m, TWI + 4, 0x501200);
+        put(&m, TWI, 3);
+        assert_eq!(get(&m, TWI + 0x30), 0x43);
+    }
+}

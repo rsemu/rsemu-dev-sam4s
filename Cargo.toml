@@ -39,16 +39,25 @@ rsemu-core = { version = "0.2.8", default-features = false, optional = true }
 rsemu-cpu-arm = { version = "0.4", default-features = false, optional = true }
 rsemu-bus = { version = "0.2", default-features = false, optional = true }
 
+rsemu-dev-secure = { version = "0.2.15", default-features = false, optional = true }
+rsemu-dev-storage = { version = "0.2.3", default-features = false, optional = true }
+
 [features]
 default = ["std", "dev-sam4s"]
 
 # SAM4S MCU peripherals and their machine bindings.
 dev-sam4s = ["dep:rsemu-core", "dep:rsemu-bus", "rsemu-bus/bus-spi", "rsemu-bus/bus-i2c", "rsemu-bus/bus-usb"]
 machine-sam4s4a = ["dev-sam4s", "dep:rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v7m"]
-
+machine-bitbox01 = [
+    "machine-sam4s4a",
+    "dep:rsemu-dev-secure",
+    "rsemu-dev-secure/dev-ataes132a",
+    "dep:rsemu-dev-storage",
+    "rsemu-dev-storage/dev-sd-spi",
+]
 
 # A no_std build uses alloc for device state.
-std = ["rsemu-core?/std", "rsemu-bus?/std", "rsemu-cpu-arm?/std"]
+std = ["rsemu-core?/std", "rsemu-bus?/std", "rsemu-cpu-arm?/std", "rsemu-dev-secure?/std", "rsemu-dev-storage?/std"]
 
 [lints.rust]
 # Scoped `#[allow(unsafe_code)]` only in the subsystems rsemu's CLAUDE.md lists.

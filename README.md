@@ -71,6 +71,28 @@ Register definitions and the device map follow Microchip's
 especially Tables 1-2, 4-7 and 11-1 and chapters 8, 14, 20, 29–31, 33–34
 and 40.
 
+## Digital Bitbox
+
+Enable `machine-bitbox01` for two SAM4S4A boards. Supply a raw application
+in `firmware`. The optional `sd` drive holds a microSD image. Without
+a drive the socket starts empty, or set `sd-size = 8M` for a blank card.
+
+| Machine | ATAES132A | microSD |
+| --- | --- | --- |
+| `bitbox01` | SPI CS0 | SPI CS1 |
+| `bitbox01-i2c` | TWI0 address 0x50 | SPI CS0 |
+
+Both variants inherit the USB device port on `usb`. An observer can
+follow the active-low LED on `pioa.out16`. The wiring follows the
+[board definitions](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/board_com.h#L38-L80)
+and [SPI controller setup](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/board_com.c#L148-L161).
+
+The ATAES132A starts with 4 KiB of synthetic user EEPROM. Its standard
+serial reads and writes work. Key storage, authenticated commands and
+capacitive touch sensing are outside this model. Tests run a small
+synthetic program, write and read the EEPROM, and issue SD CMD0 on
+each board. Running original firmware remains unverified.
+
 ## Developing
 
 Run `cargo test --all-features` to exercise the device family and the

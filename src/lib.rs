@@ -32,6 +32,24 @@ pub static SAM4S4A: rsemu_core::machine::CatalogEntry = rsemu_core::machine::Cat
     source: include_str!("../machines/sam4s4a.machine"),
 };
 
+/// Digital Bitbox with SPI EEPROM and microSD.
+#[cfg(feature = "machine-bitbox01")]
+pub static BITBOX01: rsemu_core::machine::CatalogEntry = rsemu_core::machine::CatalogEntry {
+    name: "bitbox01",
+    summary: "Digital Bitbox with ATSAM4S4A, SPI ATAES132A and microSD",
+    media: &["firmware"],
+    source: include_str!("../machines/bitbox01.machine"),
+};
+
+/// Digital Bitbox variant with the EEPROM on TWI0.
+#[cfg(feature = "machine-bitbox01")]
+pub static BITBOX01_I2C: rsemu_core::machine::CatalogEntry = rsemu_core::machine::CatalogEntry {
+    name: "bitbox01-i2c",
+    summary: "Digital Bitbox with ATSAM4S4A, I²C ATAES132A and microSD",
+    media: &["firmware"],
+    source: include_str!("../machines/bitbox01-i2c.machine"),
+};
+
 /// Add this family to a machine catalog. Repeated calls are harmless.
 ///
 /// # Errors
@@ -65,6 +83,13 @@ pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Resul
             rsemu_cpu_arm::register(catalog)?;
             rsemu_bus::register(catalog)?;
             catalog.add_machine(&SAM4S4A)?;
+        }
+        #[cfg(feature = "machine-bitbox01")]
+        {
+            rsemu_dev_secure::register(catalog)?;
+            rsemu_dev_storage::register(catalog)?;
+            catalog.add_machine(&BITBOX01)?;
+            catalog.add_machine(&BITBOX01_I2C)?;
         }
         Ok(())
     })
