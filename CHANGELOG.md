@@ -1,6 +1,16 @@
 # Changelog
 
 ## [Unreleased]
+## [0.1.3](https://github.com/rsemu/rsemu-dev-sam4s/compare/v0.1.2...v0.1.3) - 2026-12-20
+### Added
+
+- *(sam4s)* transfer SPI buffers through the PDC
+- *(bitbox01)* measure QTouch contact through PIO charge transfers
+
+### Other
+
+- *(sam4s)* avoid publishing unchanged peripheral interrupt levels
+- *(sam4s)* skip redundant PIO wire updates while polling pads
 ## [0.1.2](https://github.com/rsemu/rsemu-dev-sam4s/compare/v0.1.1...v0.1.2) - 2026-12-20
 ### Added
 
