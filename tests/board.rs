@@ -452,6 +452,11 @@ mod bitbox01 {
             assert_eq!(bitbox01_led(&m), Some(false));
             put(&m, PIO + 0x10, LED); // Enable output. ODSR resets low.
             assert_eq!(bitbox01_led(&m), Some(true));
+            put(&m, PIO + 0xa0, LED); // Enable direct ODSR writes.
+            put(&m, PIO + 0x38, LED);
+            assert_eq!(bitbox01_led(&m), Some(false));
+            put(&m, PIO + 0x38, 0);
+            assert_eq!(bitbox01_led(&m), Some(true));
             assert_eq!(peek(&m, PIO + 0x3c) & LED, LED, "PDSR is clock-gated");
             roundtrip(&mut m, |m| {
                 put(m, PIO + 0x30, LED);

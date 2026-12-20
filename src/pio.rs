@@ -30,6 +30,10 @@ struct State {
     r: [u32; 65],
     wired: u32,
     inputs: u32,
+    // Connected outputs and pending publications are derived state.
+    outputs: u32,
+    dirty: u32,
+    irq: Option<bool>,
 }
 impl State {
     fn new(mask: u32) -> Self {
@@ -41,6 +45,9 @@ impl State {
             r,
             wired: 0,
             inputs: 0,
+            outputs: 0,
+            dirty: mask,
+            irq: None,
         }
     }
     fn drive(&self, bit: u32) -> Drive {
@@ -133,6 +140,9 @@ impl Block for Pio {
             return false;
         };
         self.pins.lock()[i as usize] = Some(src);
+        let mut s = self.state.lock();
+        s.outputs |= 1 << i;
+        s.dirty |= 1 << i;
         true
     }
     fn read(&self, off: u32, _: u32, debug: bool) -> u32 {
@@ -151,6 +161,7 @@ impl Block for Pio {
         let r = &mut s.r;
         let i = off as usize / 4;
         let v = v & self.mask;
+        let affected = if off == 0x38 { m & r[OWSR] } else { v };
         match off {
             0x00 | 0x10 | 0x20 | 0x30 | 0x40 | 0x50 | 0x60 | 0x90 | 0xa0 | 0xb0 => r[i + 2] |= v,
             0x04 | 0x14 | 0x24 | 0x34 | 0x44 | 0x54 | 0xa4 | 0xb4 => r[i + 1] &= !v,
@@ -163,20 +174,35 @@ impl Block for Pio {
             0x84 | 0xc4 | 0xd4 => r[i + 1] |= v,
             _ => {}
         }
+        s.dirty |= affected & s.outputs;
     }
     fn refresh(&self) {
-        let s = {
+        let (irq, changes) = {
             let mut s = self.state.lock();
-            if self.lines.enabled() {
+            let enabled = self.lines.enabled();
+            if enabled {
                 s.sample(self.mask);
             }
-            *s
+            let irq = enabled && s.pending() & s.r[IMR] != 0;
+            let moved = s.irq.replace(irq) != Some(irq);
+            let changes = (s.dirty != 0).then(|| *s);
+            s.dirty = 0;
+            (moved.then_some(irq), changes)
         };
-        self.lines.drive(s.pending() & s.r[IMR] != 0);
-        let pins = self.pins.lock().clone();
-        for (i, p) in pins.iter().enumerate() {
-            if let Some(p) = p {
-                p.drive(s.drive(1 << i));
+        if let Some(irq) = irq {
+            self.lines.drive(irq);
+        }
+        // A PDSR poll and accesses to unrelated pads need no wire locks.
+        // Drive changes only after dropping all device locks.
+        if let Some(s) = changes {
+            let mut dirty = s.dirty & s.outputs;
+            while dirty != 0 {
+                let i = dirty.trailing_zeros();
+                let pin = self.pins.lock()[i as usize].clone();
+                if let Some(pin) = pin {
+                    pin.drive(s.drive(1 << i));
+                }
+                dirty &= dirty - 1;
             }
         }
     }
@@ -185,6 +211,7 @@ impl Block for Pio {
         *s = State {
             wired: s.wired,
             inputs: s.inputs,
+            outputs: s.outputs,
             ..State::new(self.mask)
         };
     }
@@ -195,6 +222,8 @@ impl Block for Pio {
     }
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         let mut s = self.state.lock();
+        s.irq = None;
+        s.dirty = self.mask;
         load_words(r, &mut s.r)?;
         load_words(r, core::slice::from_mut(&mut s.inputs))
     }
