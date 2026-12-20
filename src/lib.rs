@@ -19,6 +19,8 @@ mod spi;
 #[cfg(feature = "dev-sam4s")]
 mod system;
 #[cfg(feature = "dev-sam4s")]
+pub mod touch;
+#[cfg(feature = "dev-sam4s")]
 mod twi;
 #[cfg(feature = "dev-sam4s")]
 mod udp;
@@ -96,6 +98,16 @@ pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Resul
             twi::Twi,
             udp::Udp
         );
+        catalog.add_input_hook(touch::HOOK);
+        catalog
+            .migrations_mut()
+            .register("sam4s.pio", 1, |r, out| {
+                use rsemu_core::state::Source;
+                out.extend_from_slice(r.take(r.remaining())?);
+                // No accumulated charge, pending transfer or contact in v1.
+                out.extend_from_slice(&[0; 6]);
+                Ok(())
+            })?;
         #[cfg(feature = "machine-sam4s4a")]
         {
             rsemu_cpu_arm::register(catalog)?;

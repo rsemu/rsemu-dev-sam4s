@@ -98,11 +98,43 @@ The wiring follows the
 and [SPI controller setup](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/board_com.c#L148-L161).
 
 The ATAES132A starts with 4 KiB of synthetic user EEPROM. Its standard
-serial reads and writes work. Key storage, authenticated commands and
-capacitive touch sensing are outside this model. Synthetic Thumb code
-drives the LED in a test board. Register-level tests exercise the LED,
-EEPROM reads and writes, and SD CMD0 on both variants. Running original
-firmware remains unverified.
+serial reads and writes work. Key storage and authenticated commands
+are outside this model. Synthetic Thumb code drives the LED and scans
+the touch electrode. Register-level tests exercise the LED, EEPROM reads
+and writes, and SD CMD0 on both variants. Running original firmware
+remains unverified.
+
+### Touch input
+
+Hold **Space** in a frontend using the catalog's button input hooks.
+The named contact also accepts record/replay events. Seal the build's
+host objects with the machine's recorder and post a byte to
+`rsemu_dev_sam4s::touch::channel("touch")` (`[1]` to hold, `[0]` to
+release). The host port is `qtouch:touch`. A reset clears the accumulated
+charge and keeps a held contact. A snapshot preserves both the contact
+and the charge, including a pulse in progress.
+
+The [board channel setting](https://github.com/BitBoxSwiss/mcu/blob/3b1d88338aef50f98d9bacead3063ba8a5fb97bd/src/touch.h#L38-L41)
+selects QTouch channel 9. The model **infers** PA18 for SNS and PA19 for
+SNSK from the 16-channel, same-port SAM mapping in the
+[Atmel QTouch Library User Guide, §5.7.1.5.1](https://ww1.microchip.com/downloads/en/DeviceDoc/doc8207.pdf#page=82).
+These are pins 10 and 11 in the SAM4S datasheet's Table 4-7. The actual
+board traces and channel layout remain unconfirmed. Set `touch-sns`
+and `touch-snsk` to distinct PIOA indices for another layout or set
+`touch = ""` to disable the sensor. Bare `sam4s4a` has no electrode.
+
+The digital approximation follows the
+[charge transfer principle](https://ww1.microchip.com/downloads/en/DeviceDoc/doc8207.pdf#page=13)
+and [two-pin circuit](https://ww1.microchip.com/downloads/en/AppNotes/Atmel-42094-QTouch-Schematic-and-Layout-Checklist_ApplicationNote_AT02259.pdf#page=3).
+Disable both pulls and drive both pins low to discharge the sample
+capacitor. For each transfer, release SNSK and drive SNS high. Then
+release SNS, drive SNSK low and read SNS in PIO_PDSR. The input goes
+high when enough charge has accumulated. Holding the electrode increases
+the charge per transfer. The synthetic defaults are 128 transfers with
+no contact and 96 with contact. Adjust `touch-idle` and `touch-held`
+for other sensitivities (1 ≤ held < idle ≤ 65535). The model omits
+analog settling, leakage and noise. The guest handles detection and
+debouncing.
 
 ## Developing
 

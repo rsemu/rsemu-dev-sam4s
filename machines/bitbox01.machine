@@ -4,6 +4,21 @@ include "sam4s4a.machine"
 machine "bitbox01" extends "sam4s4a" {
   param sd-size = 0
 
+  # Inferred same-port QTouch channel 9. See README for assumptions.
+  param touch = "touch"
+  param touch-sns = 18
+  param touch-snsk = 19
+  param touch-idle = 128
+  param touch-held = 96
+  replace object pioa "sam4s.pio" {
+    pins = 21
+    touch = touch
+    sns = touch-sns
+    snsk = touch-snsk
+    idle-cycles = touch-idle
+    held-cycles = touch-held
+  }
+
   # Logical indication only. A released pad leaves the LED off.
   object led "wire.not" { }
   wire pioa.out16 -> led.in { pull = "up" }

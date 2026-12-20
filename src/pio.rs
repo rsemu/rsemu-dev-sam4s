@@ -2,12 +2,13 @@
 //! while clocked. Pad configuration and output drive work without MCK.
 
 use crate::peripheral::{Block, Lines, class, load_words, merge, save_words};
+use crate::touch::{Burst, Sensor};
 use alloc::sync::Arc;
 use rsemu_core::device::{DeviceClass, PropertySpec, ResetKind};
 use rsemu_core::error::Result;
 use rsemu_core::machine::validate::{ClassSchema, PortDir, port_index};
 use rsemu_core::props::{Props, ValueKind};
-use rsemu_core::state::{ChunkReader, ChunkWriter};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
 use rsemu_core::sync::{LockRank, Mutex};
 use rsemu_core::wire::{Drive, Level, WireSource};
 
@@ -30,6 +31,7 @@ struct State {
     r: [u32; 65],
     wired: u32,
     inputs: u32,
+    burst: Burst,
     // Connected outputs and pending publications are derived state.
     outputs: u32,
     dirty: u32,
@@ -45,6 +47,7 @@ impl State {
             r,
             wired: 0,
             inputs: 0,
+            burst: Burst::default(),
             outputs: 0,
             dirty: mask,
             irq: None,
@@ -68,10 +71,24 @@ impl State {
             Drive::HiZ
         }
     }
-    fn sample(&mut self, mask: u32) {
+    fn owns(&self, pins: u32) -> bool {
+        self.r[PSR] & !self.wired & pins == pins
+    }
+    fn sample(&mut self, mask: u32, touch: Option<&Sensor>) {
+        let sensed = match touch {
+            Some(t)
+                if self.burst.charge >= t.threshold()
+                    && self.owns(t.mask())
+                    && self.drive(t.sns) == Drive::HiZ
+                    && self.drive(t.snsk) == Drive::Low =>
+            {
+                t.sns
+            }
+            _ => 0,
+        };
         let r = &mut self.r;
         let output = r[PSR] & r[OSR] & !(r[MDSR] & r[ODSR]);
-        let local = (r[ODSR] & output) | (!output & !r[PUSR]);
+        let local = sensed | (r[ODSR] & output) | (!output & !r[PUSR]);
         let new = merge(local, self.inputs, self.wired) & mask;
         let changed = r[PDSR] ^ new;
         r[PDSR] = new;
@@ -88,30 +105,66 @@ impl State {
 pub(crate) struct Pio {
     lines: Lines,
     mask: u32,
+    touch: Option<Sensor>,
     state: Mutex<State>,
     pins: Mutex<[Option<WireSource>; 32]>,
 }
 
 impl Block for Pio {
+    const VERSION: u32 = 2;
     const CLASS: &'static DeviceClass = &class::<Self>(
         "sam4s.pio",
         "Parallel I/O Controller",
-        &[PropertySpec {
-            name: "pins",
-            kind: ValueKind::Uint,
-            required: false,
-            summary: "number of bonded pads from pin zero",
-        }],
+        &[
+            PropertySpec {
+                name: "pins",
+                kind: ValueKind::Uint,
+                required: false,
+                summary: "number of bonded pads from pin zero",
+            },
+            PropertySpec {
+                name: "touch",
+                kind: ValueKind::Str,
+                required: false,
+                summary: "QTouch host port name, empty for none",
+            },
+            PropertySpec {
+                name: "sns",
+                kind: ValueKind::Uint,
+                required: false,
+                summary: "QTouch SNS pin index",
+            },
+            PropertySpec {
+                name: "snsk",
+                kind: ValueKind::Uint,
+                required: false,
+                summary: "QTouch SNSK pin index",
+            },
+            PropertySpec {
+                name: "idle-cycles",
+                kind: ValueKind::Uint,
+                required: false,
+                summary: "transfers to threshold without a finger",
+            },
+            PropertySpec {
+                name: "held-cycles",
+                kind: ValueKind::Uint,
+                required: false,
+                summary: "transfers to threshold with a finger",
+            },
+        ],
     );
     const MAP: &'static [(&'static str, u32, u32)] = &[("regs", 0, 0x200)];
     fn new(props: &Props) -> Result<Arc<Self>> {
         let mut p = props.reader();
         let count = p.or_range("pins", 32u64, 1..=32)?;
+        let touch = Sensor::new(props, &mut p, count)?;
         p.finish()?;
         let mask = u32::MAX >> (32 - count);
         Ok(Arc::new(Self {
             lines: Lines::default(),
             mask,
+            touch,
             state: Mutex::with_rank(LockRank::DEVICE, State::new(mask)),
             pins: Mutex::with_rank(LockRank::LEAF, [const { None }; 32]),
         }))
@@ -175,13 +228,23 @@ impl Block for Pio {
             _ => {}
         }
         s.dirty |= affected & s.outputs;
+        if let Some(t) = &self.touch
+            && affected & t.mask() != 0
+        {
+            if s.owns(t.mask()) {
+                let (sns, snsk) = (s.drive(t.sns), s.drive(t.snsk));
+                t.drive(&mut s.burst, sns, snsk);
+            } else {
+                s.burst = Burst::default();
+            }
+        }
     }
     fn refresh(&self) {
         let (irq, changes) = {
             let mut s = self.state.lock();
             let enabled = self.lines.enabled();
             if enabled {
-                s.sample(self.mask);
+                s.sample(self.mask, self.touch.as_ref());
             }
             let irq = enabled && s.pending() & s.r[IMR] != 0;
             let moved = s.irq.replace(irq) != Some(irq);
@@ -218,13 +281,23 @@ impl Block for Pio {
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
         let s = *self.state.lock();
         save_words(w, &s.r)?;
-        save_words(w, &[s.inputs])
+        w.write_u32(s.inputs)?;
+        w.write_u32(s.burst.charge)?;
+        w.write_bool(s.burst.armed)?;
+        w.write_bool(self.touch.as_ref().is_some_and(|t| t.contact.down()))
     }
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         let mut s = self.state.lock();
         s.irq = None;
         s.dirty = self.mask;
         load_words(r, &mut s.r)?;
-        load_words(r, core::slice::from_mut(&mut s.inputs))
+        s.inputs = r.read_u32()?;
+        s.burst.charge = r.read_u32()?;
+        s.burst.armed = r.read_bool()?;
+        let down = r.read_bool()?;
+        if let Some(t) = &self.touch {
+            t.contact.set(down);
+        }
+        Ok(())
     }
 }

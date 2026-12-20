@@ -72,7 +72,7 @@ pub(crate) const fn class<P: Block>(
 ) -> DeviceClass {
     DeviceClass {
         name,
-        version: 1,
+        version: P::VERSION,
         summary,
         properties,
         construct: |p| Ok(Box::new(Unit::<P>::new(p)?)),
@@ -81,6 +81,7 @@ pub(crate) const fn class<P: Block>(
 
 pub(crate) trait Block: Debug + Send + Sync + 'static {
     const CLASS: &'static DeviceClass;
+    const VERSION: u32 = 1;
     const POLL: bool = false;
     // Machine region name, offset within this block and byte length.
     const MAP: &'static [(&'static str, u32, u32)];
