@@ -40,7 +40,7 @@ rsemu-cpu-arm = { version = "0.4", default-features = false, optional = true }
 rsemu-bus = { version = "0.2", default-features = false, optional = true }
 
 rsemu-dev-secure = { version = "0.2.15", default-features = false, optional = true }
-rsemu-dev-storage = { version = "0.2.3", default-features = false, optional = true }
+rsemu-dev-storage = { version = "0.2.4", default-features = false, optional = true }
 
 [features]
 default = ["std", "dev-sam4s"]
