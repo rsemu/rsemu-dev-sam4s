@@ -1,6 +1,14 @@
 # Changelog
 
 ## [Unreleased]
+## [0.1.1](https://github.com/rsemu/rsemu-dev-sam4s/compare/v0.1.0...v0.1.1) - 2026-12-20
+### Added
+
+- *(sam4s)* wire both Digital Bitbox EEPROM and microSD layouts
+
+### Other
+
+- require the SPI card socket release
 ## [0.1.0](https://github.com/rsemu/rsemu-dev-sam4s/releases/tag/v0.1.0) - 2026-12-20
 ### Added
 
