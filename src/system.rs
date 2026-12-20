@@ -19,8 +19,8 @@ use rsemu_core::wire::{Level, WireSource};
 
 const RESET_HZ: u64 = 4_000_000;
 const SLOW: u64 = 32_768;
-const GATES: usize = 35;
-const USB: usize = 34;
+const GATES: usize = 36;
+const UDPCK: usize = 35;
 
 #[derive(Debug, Clone, Copy)]
 struct Registers {
@@ -48,7 +48,7 @@ impl Default for Registers {
 }
 
 impl Registers {
-    fn main(self, crystal: u64) -> Option<u64> {
+    fn main(&self, crystal: u64) -> Option<u64> {
         let mor = self.pmc[8];
         if mor & (1 << 24) != 0 {
             (mor & 3 != 0).then_some(crystal)
@@ -57,7 +57,7 @@ impl Registers {
             (mor & 8 != 0 && rc < 3).then_some(RESET_HZ * (u64::from(rc) + 1))
         }
     }
-    fn pll(self, crystal: u64, n: usize) -> Option<(u64, u64)> {
+    fn pll(&self, crystal: u64, n: usize) -> Option<(u64, u64)> {
         let pll = self.pmc[10 + n];
         let mul = (pll >> 16) & 0x7ff;
         let div = pll & 0xff;
@@ -66,7 +66,7 @@ impl Registers {
         }
         Some((self.main(crystal)? * u64::from(mul + 1), u64::from(div)))
     }
-    fn mck(self, crystal: u64) -> Option<Rational> {
+    fn mck(&self, crystal: u64) -> Option<Rational> {
         let r = self.pmc[12];
         let (num, den) = match r & 3 {
             0 => (SLOW, 1),
@@ -83,7 +83,7 @@ impl Registers {
         };
         Rational::new(num, den * pres * RESET_HZ).ok()
     }
-    fn status(self, crystal: u64) -> u32 {
+    fn status(&self, crystal: u64) -> u32 {
         u32::from(self.pmc[8] & 3 != 0)
             | (u32::from(self.pll(crystal, 0).is_some()) << 1)
             | (u32::from(self.pll(crystal, 1).is_some()) << 2)
@@ -93,10 +93,10 @@ impl Registers {
             | (u32::from(self.main(crystal).is_some()) << 16)
             | (u32::from(self.pmc[8] & 8 != 0) << 17)
     }
-    fn gates(self) -> u64 {
+    fn gates(&self) -> u64 {
         let mut mask = u64::from(self.pmc[6]) | u64::from(self.pmc[0x108 / 4]) << 32;
-        if self.pmc[2] & (1 << 7) == 0 {
-            mask &= !(1 << USB);
+        if self.pmc[2] & (1 << 7) != 0 {
+            mask |= 1 << UDPCK;
         }
         mask
     }
@@ -110,9 +110,10 @@ impl Registers {
             0x100 => self.pmc[66] |= v & 7,
             0x104 => self.pmc[66] &= !v,
             0x20 if (v >> 16) & 0xff == 0x37 => {
-                self.pmc[8] = merge(self.pmc[8], v, m & 0x0300_ff7b)
+                self.pmc[8] = merge(self.pmc[8], v, m & 0x0300_ff7b);
+                self.pmc[9] = 1;
             }
-            0x24 => self.pmc[9] = 1,
+            0x24 if v & (1 << 20) != 0 => self.pmc[9] = 1,
             0x28 if v & (1 << 29) != 0 => self.pmc[i] = v & 0x07ff_3fff,
             0x2c => self.pmc[i] = merge(self.pmc[i], v, m & 0x07ff_3fff),
             0x30 => self.pmc[i] = merge(self.pmc[i], v, m & 0x3073),
@@ -211,10 +212,13 @@ impl Block for System {
         Ok(())
     }
     fn schema(s: ClassSchema) -> ClassSchema {
-        s.port_bank("pid", PortDir::Out, GATES as u32)
+        s.port_bank("pid", PortDir::Out, UDPCK as u32)
+            .port("udpck", PortDir::Out)
     }
     fn output(&self, port: &str, src: WireSource) -> bool {
-        let Some(n) = port_index(port, "pid", GATES as u32) else {
+        let Some(n) = port_index(port, "pid", UDPCK as u32)
+            .or_else(|| (port == "udpck").then_some(UDPCK as u32))
+        else {
             return false;
         };
         let mut out = self.out.lock();

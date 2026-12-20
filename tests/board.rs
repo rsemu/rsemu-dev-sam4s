@@ -31,11 +31,14 @@ fn board() -> Machine {
     attached(|_| {})
 }
 fn attached(attach: impl FnOnce(&rsemu_core::hosts::HostObjects)) -> Machine {
+    with_image(firmware(), attach)
+}
+fn with_image(image: Vec<u8>, attach: impl FnOnce(&rsemu_core::hosts::HostObjects)) -> Machine {
     let mut c = Catalog::new();
     rsemu_dev_sam4s::register(&mut c).unwrap();
     rsemu_dev_sam4s::register(&mut c).unwrap();
     let d = c.machine("sam4s4a").unwrap();
-    let opts = c.build_options().with_media("firmware", firmware());
+    let opts = c.build_options().with_media("firmware", image);
     attach(&opts.realize.hosts);
     rsemu_core::machine::build(d.name, d.source, c.registry(), &opts).unwrap()
 }
@@ -272,4 +275,145 @@ fn twi_holds_an_open_transaction_and_reads_a_multi_byte_sensor_register() {
     assert_eq!(peek(&m, TWI + 0x20) & 0x101, 0x101);
     assert_eq!(get(&m, TWI + 0x20) & 0x101, 0x101);
     assert_eq!(get(&m, TWI + 0x20) & 0x101, 1);
+}
+
+use rsemu_bus::usb::{self, Completion, DeviceAddress, SetupPacket, Status, UsbBus};
+const UDP: u64 = 0x4003_4000;
+const CSR: u64 = UDP + 0x30;
+const FDR: u64 = UDP + 0x50;
+
+fn usb_board() -> (Machine, Arc<UsbBus>) {
+    let mut bus = None;
+    let m = attached(|hosts| bus = Some(usb::buses::open(hosts, "usb", 1).unwrap()));
+    let bus = bus.unwrap();
+    put(&m, UDP + 0x74, 0x200);
+    assert!(!bus.connected(0));
+    put(&m, PMC + 0x100, 4);
+    assert_eq!(peek(&m, UDP + 0x74), 0x100);
+    put(&m, UDP + 0x74, 0x200);
+    assert!(bus.connected(0));
+    put(&m, PMC, 0x80);
+    bus.reset_port(0);
+    bus.set_enabled(0, true);
+    (m, bus)
+}
+#[test]
+fn usb_control_setup_reply_address_and_disconnect() {
+    let (mut m, bus) = usb_board();
+    assert_eq!(peek(&m, UDP + 0x1c), 0x1000);
+    put(&m, UDP + 0x14, 0xffff);
+    assert_eq!(peek(&m, UDP + 0x18), 0x1000);
+    put(&m, UDP + 0x20, 0x1000);
+    put(&m, UDP + 0x10, 0x801);
+    bus.start_of_frame(85);
+    assert_eq!(peek(&m, UDP), 0x20055);
+    assert_eq!(peek(&m, UDP + 0x1c), 0x800);
+    put(&m, UDP + 0x20, 0x800);
+    let a = DeviceAddress::DEFAULT;
+    let setup = SetupPacket::decode(&[0x80, 6, 0, 1, 0, 0, 4, 0]);
+    assert_eq!(bus.setup(a, 0, setup), Status::Ack);
+    assert_eq!(peek(&m, UDP + 0x1c), 1);
+    assert_eq!(peek(&m, CSR) >> 16, 8);
+    assert_eq!(peek(&m, FDR), 0x80);
+    roundtrip(&mut m, |m| {
+        get(m, FDR);
+    });
+    for b in setup.encode() {
+        assert_eq!(get(&m, FDR), u32::from(b));
+    }
+    put(&m, CSR, 0x8080);
+    assert_eq!(peek(&m, UDP + 0x1c), 0);
+    let mut dst = [0; 4];
+    assert_eq!(bus.read(a, 0, &mut dst), Completion::nak());
+    for b in [18, 1, 0, 2] {
+        put(&m, FDR, b);
+    }
+    put(&m, CSR, 0x8090);
+    assert_eq!(bus.peek(a, 0, &mut dst), Completion::ack(4));
+    roundtrip(&mut m, |_| {
+        assert_eq!(bus.read(a, 0, &mut dst), Completion::ack(4));
+    });
+    assert_eq!(bus.read(a, 0, &mut dst), Completion::ack(4));
+    assert_eq!(dst, [18, 1, 0, 2]);
+    assert_eq!(peek(&m, CSR) & 0x11, 1);
+    put(&m, CSR, 0x8000);
+    assert_eq!(bus.write(a, 0, &[]), Completion::ack(0));
+    put(&m, CSR, 0x8000);
+    put(&m, UDP + 8, 0x105);
+    put(&m, UDP + 4, 1);
+    put(&m, UDP + 4, 2);
+    assert_eq!(bus.setup(a, 0, setup), Status::NoDevice);
+    assert_eq!(bus.setup(DeviceAddress(5), 0, setup), Status::Ack);
+    put(&m, UDP + 0x74, 0x100);
+    assert!(!bus.connected(0));
+}
+
+#[test]
+fn usb_bulk_uses_two_banks_and_honors_stall_and_transceiver_clock() {
+    let (mut m, bus) = usb_board();
+    let a = DeviceAddress::DEFAULT;
+    put(&m, CSR + 4, 0x8200);
+    assert_eq!(bus.write(a, 1, b"AB"), Completion::ack(2));
+    assert_eq!(bus.write(a, 1, b"C"), Completion::ack(1));
+    assert_eq!(bus.write(a, 1, b"D"), Completion::nak());
+    assert_eq!(peek(&m, CSR + 4) & 0x07ff_0042, 0x20042);
+    assert_eq!(get(&m, FDR + 4), 65);
+    roundtrip(&mut m, |m| {
+        get(m, FDR + 4);
+    });
+    assert_eq!(get(&m, FDR + 4), 66);
+    put(&m, CSR + 4, 0x8240);
+    assert_eq!(peek(&m, CSR + 4) & 0x07ff_0042, 0x10040);
+    assert_eq!(get(&m, FDR + 4), 67);
+    put(&m, CSR + 4, 0x8220);
+    assert_eq!(bus.write(a, 1, b"D"), Completion::stall());
+    assert_eq!(peek(&m, CSR + 4) & 8, 8);
+    put(&m, CSR + 8, 0x8600);
+    put(&m, FDR + 8, 0x91);
+    put(&m, CSR + 8, 0x8610);
+    put(&m, FDR + 8, 0x92);
+    let mut dst = [0];
+    put(&m, PMC + 4, 0x80);
+    assert_eq!(bus.read(a, 2, &mut dst), Completion::nak());
+    put(&m, PMC, 0x80);
+    assert_eq!(bus.read(a, 2, &mut dst), Completion::ack(1));
+    assert_eq!(dst, [0x91]);
+    put(&m, CSR + 8, 0x8610);
+    assert_eq!(bus.read(a, 2, &mut dst), Completion::ack(1));
+    assert_eq!(dst, [0x92]);
+}
+
+#[test]
+fn usb_reset_wakes_a_thumb_guest_on_irq34() {
+    let mut image = vec![0u8; 0x130];
+    // Initial stack, reset vector and IRQ 34 vector.
+    image[..4].copy_from_slice(&0x2001_0000u32.to_le_bytes());
+    image[4..8].copy_from_slice(&0x0040_0101u32.to_le_bytes());
+    image[0xc8..0xcc].copy_from_slice(&0x0040_0121u32.to_le_bytes());
+    // Enable IRQ 34 in NVIC_ISER1, wait for an interrupt, then park.
+    for (i, v) in [0x2104_4802u32, 0xbf30_6001, 0xbf00_e7fe, 0xe000_e104]
+        .iter()
+        .enumerate()
+    {
+        image[0x100 + i * 4..0x104 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    // The handler stores 123 in SRAM and parks.
+    for (i, v) in [0x217b_4802u32, 0xe7fe_6001, 0, 0x2000_0000]
+        .iter()
+        .enumerate()
+    {
+        image[0x120 + i * 4..0x124 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let mut bus = None;
+    let mut m = with_image(image, |hosts| {
+        bus = Some(usb::buses::open(hosts, "usb", 1).unwrap())
+    });
+    put(&m, PMC + 0x100, 4);
+    put(&m, PMC, 0x80);
+    put(&m, UDP + 0x74, 0x200);
+    run(&mut m);
+    assert_eq!(peek(&m, 0x2000_0000), 0);
+    bus.unwrap().reset_port(0);
+    run(&mut m);
+    assert_eq!(peek(&m, 0x2000_0000), 123);
 }

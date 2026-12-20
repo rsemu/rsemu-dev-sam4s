@@ -2,12 +2,34 @@
 
 Microchip SAM4S microcontrollers for [rsemu](https://github.com/rsemu/rsemu).
 
-This is an unreleased Rust library. Its default features are `std` and
-`dev-sam4s`. Disable default features and enable `dev-sam4s` for a
-`no_std` build with `alloc`.
+## Using it
 
-Run `cargo test --all-features` to exercise the device family.
-See [CLAUDE.md](CLAUDE.md) for the development conventions.
+Add these dependencies to `Cargo.toml`.
+
+```toml
+[dependencies]
+rsemu-core = "0.2.8"
+rsemu-dev-sam4s = { version = "0.1", features = ["machine-sam4s4a"] }
+```
+
+Put this in `src/main.rs` and run `cargo run` to check the catalog.
+
+```rust
+use rsemu_core::machine::Catalog;
+
+fn main() -> rsemu_core::Result<()> {
+    let mut catalog = Catalog::new();
+    rsemu_dev_sam4s::register(&mut catalog)?;
+    assert!(catalog.registry().get("sam4s.pio").is_some());
+    assert!(catalog.machine("sam4s4a").is_some());
+    Ok(())
+}
+```
+
+The default features are `std` and `dev-sam4s`. The `machine-sam4s4a`
+feature adds the Cortex-M4 and board description. For a `no_std` build
+with `alloc`, set `default-features = false` on both dependencies and
+enable `dev-sam4s` or `machine-sam4s4a`.
 
 ## ATSAM4S4A rev B
 
@@ -31,6 +53,13 @@ addresses, internal addressing, repeated START and multi-byte reads. The
 controllers use programmed I/O, without PDC or slave mode. The serial
 models follow chapters 33–34 of the datasheet.
 
+The full-speed USB device controller `sam4s.udp` attaches to port zero
+of the `usb` bus when firmware enables the pull-up. The PMC controls the
+register and USB clocks separately. The controller handles control,
+bulk and interrupt packets with per-endpoint FIFOs. USB transfers run
+at the packet level. Isochronous timing, suspend detection and remote
+wakeup are outside the model.
+
 This model assumes flash boot. Oscillator and flash operations complete
 synchronously. The boot ROM, watchdog expiry, external reset pulse, analog
 peripherals, pin mux routing, debounce timing and parallel capture are outside
@@ -39,7 +68,13 @@ Tests use synthetic firmware and require no downloads.
 
 Register definitions and the device map follow Microchip's
 [SAM4S Series datasheet, Atmel-11100K](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-11100-32-bit%20Cortex-M4-Microcontroller-SAM4S_Datasheet.pdf),
-especially Tables 1-2, 4-7, 11-1 and chapters 8, 14, 20 and 29–31.
+especially Tables 1-2, 4-7 and 11-1 and chapters 8, 14, 20, 29–31, 33–34
+and 40.
+
+## Developing
+
+Run `cargo test --all-features` to exercise the device family and the
+synthetic guest. See [CLAUDE.md](CLAUDE.md) for the development conventions.
 
 ## License
 

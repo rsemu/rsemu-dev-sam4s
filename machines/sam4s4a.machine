@@ -53,4 +53,10 @@ machine "sam4s4a" {
   wire sys.pid20 -> twi1.gate
   wire twi0.irq -> cpu.irq19
   wire twi1.irq -> cpu.irq20
+
+  object udp "sam4s.udp" { bus = "usb" }
+  map mem 0x40034000 size 0x100 = udp
+  wire sys.pid34 -> udp.gate
+  wire sys.udpck -> udp.udpck
+  wire udp.irq -> cpu.irq34
 }

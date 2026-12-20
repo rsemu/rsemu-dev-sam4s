@@ -20,6 +20,8 @@ mod spi;
 mod system;
 #[cfg(feature = "dev-sam4s")]
 mod twi;
+#[cfg(feature = "dev-sam4s")]
+mod udp;
 
 /// The 48-pin SAM4S4A rev B in flash boot mode.
 #[cfg(feature = "machine-sam4s4a")]
@@ -55,7 +57,8 @@ pub fn register(catalog: &mut rsemu_core::machine::Catalog) -> rsemu_core::Resul
             eefc::Eefc,
             pio::Pio,
             spi::Spi,
-            twi::Twi
+            twi::Twi,
+            udp::Udp
         );
         #[cfg(feature = "machine-sam4s4a")]
         {
